@@ -296,7 +296,6 @@ impl StreamingUsageReporter for Reporter {
 	fn update(&self, f: &mut dyn FnMut(&mut LLMInfo)) {
 		f(&mut self.0.lock().unwrap());
 	}
-	fn report_usage(&mut self) {}
 }
 
 fn gaps(telemetry: &LLMResponse) -> u64 {

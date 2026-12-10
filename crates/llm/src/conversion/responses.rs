@@ -24,7 +24,7 @@ enum StreamResponse {
 pub fn passthrough_stream(
 	b: Body,
 	buffer_limit: usize,
-	mut log: StreamingUsageGuard,
+	log: StreamingUsageGuard,
 	log_content: crate::LogContentFields,
 ) -> Body {
 	let mut last_token_at: Option<Instant> = None;
@@ -49,7 +49,7 @@ pub fn passthrough_stream(
 		let event = match event {
 			StreamResponse::Typed(e) => e,
 			StreamResponse::Raw(raw) => {
-				detect::amend_from_stream_response(&mut log, &raw);
+				detect::amend_from_stream_response(&log, &raw);
 				return;
 			},
 		};
