@@ -18,5 +18,7 @@ data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}
 
 {
   "input_tokens": 15,
+  "output_tokens": 3,
+  "output_tokens_estimated": true,
   "provider_model": "claude-haiku-4-5-20251001"
 }

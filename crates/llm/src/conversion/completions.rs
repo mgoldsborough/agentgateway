@@ -182,6 +182,34 @@ pub mod from_messages {
 	}
 }
 
+pub(crate) fn observe_stream_delta(
+	log: &StreamingUsageGuard,
+	delta: &types::completions::typed::StreamResponseDelta,
+) {
+	if let Some(reasoning) = delta.reasoning() {
+		log.observe_output(reasoning);
+	}
+	if let Some(content) = &delta.content {
+		log.observe_output(content);
+	}
+	if let Some(refusal) = &delta.refusal {
+		log.observe_output(refusal);
+	}
+	for function in delta
+		.tool_calls
+		.iter()
+		.flatten()
+		.filter_map(|tool_call| tool_call.function.as_ref())
+	{
+		if let Some(name) = &function.name {
+			log.observe_tool_call(name);
+		}
+		if let Some(arguments) = &function.arguments {
+			log.observe_output(arguments);
+		}
+	}
+}
+
 /// Build the observability tool-call content parts from accumulated streaming deltas,
 /// keyed by tool-call index. Synthesizes an id when the provider omitted one,
 /// and returns `None` when there are no tool calls or `logged` had to cut what it kept.
@@ -269,6 +297,7 @@ pub fn passthrough_stream(
 	let mut completion = log_content.completion.then(String::new);
 	let mut logged = crate::LogBudget::default();
 	let mut finish_reason = None;
+	let mut finished = false;
 	let mut pending_tool_calls: Option<std::collections::HashMap<u32, PendingPassthroughToolCall>> =
 		log_content.tool_calls.then(std::collections::HashMap::new);
 	let buffer_limit = agent_http::response_buffer_limit(&resp);
@@ -288,6 +317,8 @@ pub fn passthrough_stream(
 							finish_reason = crate::types::serialize_str(reason);
 						}
 						for choice in &f.choices {
+							observe_stream_delta(&log, &choice.delta);
+							finished |= choice.finish_reason.is_some();
 							if let Some(reason) = choice
 								.finish_reason
 								.as_ref()
@@ -339,6 +370,9 @@ pub fn passthrough_stream(
 							}
 						});
 						if let Some(u) = f.usage {
+							if finished {
+								log.usage_complete();
+							}
 							log.update(|r| {
 								record_completions_usage(&mut r.response, &u);
 								// Usage may come with every chunk, so wait for the finish reason.

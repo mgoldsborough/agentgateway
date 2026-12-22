@@ -1621,6 +1621,7 @@ mod responses {
 		("stream-truncated_tool_call", ALL_COMPLETIONS),
 		// Captured from the API: the token limit cuts the text.
 		("stream-length", ALL_COMPLETIONS),
+		("stream-workers_ai_split_usage", ALL_COMPLETIONS),
 	];
 	const VERTEX_GEMINI_STREAM_RESPONSES: &[&str] = &[
 		"stream_tool",
@@ -2333,6 +2334,304 @@ mod responses {
 				insta::assert_snapshot!(format!("{snapshot_name}-stopped-streaming"), report);
 			});
 		}
+	}
+
+	struct ChargeOnDrop {
+		info: Arc<Mutex<LLMInfo>>,
+		charged: Arc<Mutex<Option<LLMResponse>>>,
+	}
+
+	impl StreamingUsageReporter for ChargeOnDrop {
+		fn update(&self, f: &mut dyn FnMut(&mut LLMInfo)) {
+			f(&mut self.info.lock().unwrap());
+		}
+	}
+
+	impl Drop for ChargeOnDrop {
+		fn drop(&mut self) {
+			*self.charged.lock().unwrap() = Some(self.info.lock().unwrap().response.clone());
+		}
+	}
+
+	async fn charged_after_disconnect(route: &str, input: Bytes) -> LLMResponse {
+		use futures_util::{FutureExt, StreamExt};
+
+		let info = Arc::new(Mutex::new(LLMInfo::new(
+			LLMRequest {
+				request_model: strng::literal!("input-model"),
+				streaming: true,
+				..Default::default()
+			},
+			LLMResponse::default(),
+		)));
+		let charged = Arc::new(Mutex::new(None));
+		let reporter = ChargeOnDrop {
+			info: info.clone(),
+			charged: charged.clone(),
+		};
+		let body = agent_http::Body::from_stream(
+			futures_util::stream::iter([Ok::<_, std::io::Error>(input)])
+				.chain(futures_util::stream::pending()),
+		);
+		let mut body = translate_stream(
+			route,
+			http::Response::new(body),
+			StreamingUsageGuard::new(Box::new(reporter)),
+		)
+		.into_body();
+		for _ in 0..100 {
+			if let Some(frame) = body.frame().now_or_never() {
+				frame.expect("the input never ends").unwrap();
+			}
+		}
+		assert!(
+			charged.lock().unwrap().is_none(),
+			"{route}: charged before the disconnect"
+		);
+		drop(body);
+		charged.lock().unwrap().take().expect("charged on drop")
+	}
+
+	#[rstest::rstest]
+	#[case(COMPLETIONS_TO_COMPLETIONS)]
+	#[case(COMPLETIONS_TO_MESSAGES)]
+	#[case(COMPLETIONS_TO_RESPONSES)]
+	#[case(COMPLETIONS_TO_DETECT)]
+	#[tokio::test]
+	async fn disconnect_before_final_usage_estimates_tool_calls(#[case] route: &str) {
+		let input = Bytes::from(
+			fs::read(fixture_path(
+				"response/completions/stream-parallel_tool_calls.json",
+			))
+			.unwrap(),
+		);
+		let usage = input
+			.windows(b"\"usage\":{".len())
+			.position(|w| w == b"\"usage\":{")
+			.unwrap();
+		let cut = ends_before(&input, usage);
+
+		let charged = charged_after_disconnect(route, input.slice(..cut)).await;
+		let calls = [
+			("get_weather", "Paris"),
+			("get_time", "Paris"),
+			("get_weather", "Tokyo"),
+			("get_time", "Tokyo"),
+		];
+		let text: String = calls
+			.iter()
+			.map(|(name, location)| format!("{name}{{\"location\": \"{location}\"}}"))
+			.collect();
+		assert!(charged.output_tokens_estimated, "{route}");
+		assert_eq!(
+			charged.output_tokens,
+			Some(crate::tokenizer::num_output_tokens(
+				"gpt-4.1-mini-2025-04-14",
+				&text,
+				calls.len() as u64
+			)),
+			"{route}"
+		);
+	}
+
+	#[rstest::rstest]
+	#[case(COMPLETIONS_TO_COMPLETIONS)]
+	#[case(COMPLETIONS_TO_MESSAGES)]
+	#[case(COMPLETIONS_TO_RESPONSES)]
+	#[case(COMPLETIONS_TO_DETECT)]
+	#[tokio::test]
+	async fn disconnect_after_zero_usage_charges_estimate(#[case] route: &str) {
+		let input = Bytes::from(
+			fs::read(fixture_path(
+				"response/completions/stream-workers_ai_split_usage.json",
+			))
+			.unwrap(),
+		);
+		let totals = input
+			.windows(b"\"total_tokens\":60".len())
+			.position(|w| w == b"\"total_tokens\":60")
+			.unwrap();
+		let cut = ends_before(&input, totals);
+
+		let charged = charged_after_disconnect(route, input.slice(..cut)).await;
+		assert!(charged.output_tokens_estimated, "{route}: {charged:?}");
+		assert!(charged.output_tokens.unwrap() > 0, "{route}: {charged:?}");
+
+		let finished = charged_after_disconnect(route, input).await;
+		assert!(!finished.output_tokens_estimated, "{route}");
+		assert_eq!(finished.input_tokens, Some(46), "{route}");
+		assert_eq!(finished.output_tokens, Some(14), "{route}");
+	}
+
+	#[rstest::rstest]
+	#[case(COMPLETIONS_TO_COMPLETIONS, "")]
+	#[case(COMPLETIONS_TO_COMPLETIONS, "ok")]
+	#[case(COMPLETIONS_TO_MESSAGES, "ok")]
+	#[case(COMPLETIONS_TO_RESPONSES, "ok")]
+	#[case(COMPLETIONS_TO_DETECT, "ok")]
+	#[tokio::test]
+	async fn zero_output_usage_stands_after_clean_end(#[case] route: &str, #[case] text: &str) {
+		let chunk = |delta: &str, finish: &str| {
+			format!(
+				"data: {{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{{\"index\":0,\"delta\":{delta},\"finish_reason\":{finish}}}]}}\n\n"
+			)
+		};
+		let input = [
+			chunk(&format!("{{\"role\":\"assistant\",\"content\":\"{text}\"}}"), "null"),
+			chunk("{}", "\"stop\""),
+			"data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":0,\"total_tokens\":5}}\n\n".to_string(),
+			"data: [DONE]\n\n".to_string(),
+		]
+		.concat();
+
+		let info = Arc::new(Mutex::new(LLMInfo::new(
+			LLMRequest {
+				request_model: strng::literal!("input-model"),
+				streaming: true,
+				..Default::default()
+			},
+			LLMResponse::default(),
+		)));
+		let charged = Arc::new(Mutex::new(None));
+		let reporter = ChargeOnDrop {
+			info: info.clone(),
+			charged: charged.clone(),
+		};
+		let mut body = translate_stream(
+			route,
+			http::Response::new(agent_http::Body::from(input)),
+			StreamingUsageGuard::new(Box::new(reporter)),
+		)
+		.into_body();
+		while let Some(frame) = body.frame().await {
+			frame.unwrap();
+		}
+		drop(body);
+		let charged = charged.lock().unwrap().take().expect("charged on drop");
+		assert!(!charged.output_tokens_estimated, "{route}: {charged:?}");
+		assert_eq!(charged.input_tokens, Some(5), "{route}");
+		assert_eq!(charged.output_tokens, Some(0), "{route}");
+	}
+
+	fn ends_before(input: &[u8], offset: usize) -> usize {
+		sse_event_ends(input)
+			.into_iter()
+			.rev()
+			.find(|end| *end <= offset)
+			.unwrap()
+	}
+
+	#[rstest::rstest]
+	#[case(
+		MESSAGES_TO_MESSAGES,
+		"response/anthropic/stream_basic.json",
+		"message_delta",
+		5,
+		21
+	)]
+	#[case(
+		MESSAGES_TO_COMPLETIONS,
+		"response/anthropic/stream_basic.json",
+		"message_delta",
+		5,
+		21
+	)]
+	#[case(
+		MESSAGES_TO_DETECT,
+		"response/anthropic/stream_basic.json",
+		"message_delta",
+		0,
+		21
+	)]
+	#[case(
+		COMPLETIONS_TO_COMPLETIONS,
+		"response/completions/stream-parallel_tool_calls.json",
+		"\"usage\":{",
+		0,
+		72
+	)]
+	#[case(
+		COMPLETIONS_TO_MESSAGES,
+		"response/completions/stream-parallel_tool_calls.json",
+		"\"usage\":{",
+		0,
+		72
+	)]
+	#[case(
+		COMPLETIONS_TO_RESPONSES,
+		"response/completions/stream-parallel_tool_calls.json",
+		"\"usage\":{",
+		0,
+		72
+	)]
+	#[case(
+		COMPLETIONS_TO_DETECT,
+		"response/completions/stream-parallel_tool_calls.json",
+		"\"usage\":{",
+		0,
+		72
+	)]
+	#[case(
+		RESPONSES_TO_RESPONSES,
+		"response/responses/stream.json",
+		"response.completed",
+		0,
+		8
+	)]
+	#[case(
+		RESPONSES_TO_MESSAGES,
+		"response/responses/stream.json",
+		"response.completed",
+		0,
+		8
+	)]
+	#[case(
+		RESPONSES_TO_DETECT,
+		"response/responses/stream.json",
+		"response.completed",
+		0,
+		8
+	)]
+	#[case(
+		VERTEX_GEMINI_TO_COMPLETIONS,
+		"response/vertex-gemini/stream_thinking_tools.json",
+		"finishReason",
+		0,
+		49
+	)]
+	#[tokio::test]
+	async fn disconnect_before_final_usage_charges_estimate(
+		#[case] route: &str,
+		#[case] path: &str,
+		#[case] final_usage_marker: &str,
+		#[case] reported: u64,
+		#[case] provider_output_tokens: u64,
+	) {
+		let input = Bytes::from(fs::read(fixture_path(path)).unwrap());
+		let ends = sse_event_ends(&input);
+		let cut = ends
+			.iter()
+			.zip(std::iter::once(&0).chain(&ends))
+			.find(|(end, start)| {
+				String::from_utf8_lossy(&input[**start..**end]).contains(final_usage_marker)
+			})
+			.map(|(_, start)| *start)
+			.expect("final usage event");
+
+		let charged = charged_after_disconnect(route, input.slice(..cut)).await;
+		assert!(charged.output_tokens_estimated, "{route}: {charged:?}");
+		assert!(
+			charged.output_tokens.unwrap() > reported,
+			"{route}: {charged:?}"
+		);
+
+		let finished = charged_after_disconnect(route, input).await;
+		assert!(!finished.output_tokens_estimated, "{route}");
+		assert_eq!(
+			finished.output_tokens,
+			Some(provider_output_tokens),
+			"{route}"
+		);
 	}
 
 	/// Telemetry describes the provider's reply, not the client's format, so every route should log

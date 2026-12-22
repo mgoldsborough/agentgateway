@@ -71,7 +71,14 @@ data: {"type":"response.incomplete","response":{"id":"","object":"response","cre
 
 
 {
-  "service_tier": "auto",
+  "input_tokens": 97,
+  "output_tokens": 16,
+  "total_tokens": 113,
+  "reasoning_tokens": 0,
+  "cache_creation_input_tokens": 0,
+  "cache_creation_12h_input_tokens": 0,
+  "cached_input_tokens": 0,
+  "service_tier": "default",
   "provider_model": "gpt-4.1-mini-2025-04-14",
   "response_id": "resp_039cb89ceb23ee7b016b0fadeaba4c87d29cfe7959ad0b28da",
   "finish_reasons": [

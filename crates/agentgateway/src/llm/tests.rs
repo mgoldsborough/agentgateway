@@ -1113,6 +1113,71 @@ async fn streaming_amend_on_drop_uses_final_usage(
 	assert_eq!(rate_limit.shared_bucket().available(), 100 - tokens);
 }
 
+#[tokio::test]
+async fn streaming_amend_on_drop_charges_estimate_after_disconnect() {
+	use futures_util::{FutureExt, StreamExt};
+
+	let rate_limit =
+		crate::http::localratelimit::RateLimit::try_from(crate::http::localratelimit::RateLimitSpec {
+			max_tokens: 100,
+			tokens_per_fill: 100,
+			fill_interval: std::time::Duration::from_secs(60),
+			limit_type: crate::http::localratelimit::RateLimitType::Tokens,
+			key: None,
+		})
+		.unwrap();
+	let log = AsyncLog::default();
+	log.store(Some(LLMInfo {
+		request: llm_request_with_tokens(None),
+		response: LLMResponse::default(),
+	}));
+	let amend = AmendOnDrop::new(
+		log.clone(),
+		LLMResponsePolicies {
+			local_rate_limit: vec![rate_limit.shared_bucket()],
+			..Default::default()
+		},
+		None,
+		None,
+	);
+
+	let fixture = fs::read(fixture_path(
+		"response/completions/stream-parallel_tool_calls.json",
+	))
+	.expect("Failed to read fixture");
+	let fixture = String::from_utf8(fixture).unwrap();
+	let usage = fixture.find("\"usage\":{").expect("final usage chunk");
+	let cut = fixture[..usage].rfind("data: ").unwrap();
+	let body = Body::from_stream(
+		futures_util::stream::iter([Ok::<_, std::io::Error>(bytes::Bytes::from(
+			fixture[..cut].to_string(),
+		))])
+		.chain(futures_util::stream::pending()),
+	);
+	let resp = conversion::completions::passthrough_stream(
+		amend.into_llm(),
+		Default::default(),
+		::http::Response::new(body),
+	);
+	let mut body = resp.into_body();
+	for _ in 0..100 {
+		if let Some(frame) = body.frame().now_or_never() {
+			frame.expect("the input never ends").unwrap();
+		}
+	}
+	assert_eq!(rate_limit.shared_bucket().available(), 100);
+	drop(body);
+
+	let info = log.load_clone().expect("llm info");
+	let estimate = info
+		.response
+		.output_tokens
+		.expect("estimated output tokens");
+	assert!(info.response.output_tokens_estimated);
+	assert!(estimate > 0);
+	assert_eq!(rate_limit.shared_bucket().available(), 100 - estimate);
+}
+
 fn test_root() -> &'static Path {
 	Path::new("../llm/src/tests")
 }

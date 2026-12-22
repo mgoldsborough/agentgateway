@@ -744,6 +744,7 @@ impl ResponseType for Response {
 			input_text_tokens: self.lookup(lookups::INPUT_TEXT_TOKENS, |v| v.as_u64()),
 			input_audio_tokens: self.lookup(lookups::INPUT_AUDIO_TOKENS, |v| v.as_u64()),
 			output_tokens,
+			output_tokens_estimated: false,
 			output_image_tokens: self.lookup(lookups::OUTPUT_IMAGE_TOKENS, |v| v.as_u64()),
 			output_text_tokens: self.lookup(lookups::OUTPUT_TEXT_TOKENS, |v| v.as_u64()),
 			output_audio_tokens: self.lookup(lookups::OUTPUT_AUDIO_TOKENS, |v| v.as_u64()),
@@ -819,7 +820,119 @@ impl StreamResponse {
 	}
 }
 
+fn observe_stream_output(log: &StreamingUsageGuard, v: &Value) {
+	let observe = |v: Option<&Value>| {
+		if let Some(text) = v.and_then(Value::as_str) {
+			log.observe_output(text);
+		}
+	};
+	let observe_tool_call = |v: Option<&Value>| {
+		if let Some(name) = v.and_then(Value::as_str) {
+			log.observe_tool_call(name);
+		}
+	};
+	for choice in v
+		.get("choices")
+		.and_then(Value::as_array)
+		.into_iter()
+		.flatten()
+	{
+		let Some(delta) = choice.get("delta") else {
+			continue;
+		};
+		for key in ["reasoning_content", "reasoning", "content", "refusal"] {
+			observe(delta.get(key));
+		}
+		for call in delta
+			.get("tool_calls")
+			.and_then(Value::as_array)
+			.into_iter()
+			.flatten()
+		{
+			observe_tool_call(call.pointer("/function/name"));
+			observe(call.pointer("/function/arguments"));
+		}
+	}
+	match v.get("type").and_then(Value::as_str) {
+		Some("content_block_start")
+			if v
+				.pointer("/content_block/type")
+				.and_then(Value::as_str)
+				.is_some_and(|t| t.ends_with("tool_use")) =>
+		{
+			observe_tool_call(v.pointer("/content_block/name"))
+		},
+		Some("response.output_item.added")
+			if v
+				.pointer("/item/type")
+				.and_then(Value::as_str)
+				.is_some_and(|t| t == "function_call" || t == "custom_tool_call") =>
+		{
+			observe_tool_call(v.pointer("/item/name"))
+		},
+		Some("content_block_delta") => {
+			for key in ["text", "thinking", "partial_json"] {
+				observe(v.get("delta").and_then(|d| d.get(key)));
+			}
+		},
+		Some(
+			"response.output_text.delta"
+			| "response.reasoning_text.delta"
+			| "response.reasoning_summary_text.delta"
+			| "response.refusal.delta"
+			| "response.function_call_arguments.delta",
+		) => observe(v.get("delta")),
+		_ => {},
+	}
+	for part in v
+		.get("candidates")
+		.and_then(Value::as_array)
+		.into_iter()
+		.flatten()
+		.filter_map(|c| c.pointer("/content/parts").and_then(Value::as_array))
+		.flatten()
+	{
+		observe(part.get("text"));
+		if let Some(call) = part.get("functionCall") {
+			observe_tool_call(call.get("name"));
+		}
+		if let Some(args) = part.pointer("/functionCall/args") {
+			log.observe_output(&args.to_string());
+		}
+	}
+}
+
+fn is_final_stream_usage(v: &Value) -> bool {
+	match v.get("type").and_then(Value::as_str) {
+		Some("message_delta") => return v.get("usage").is_some(),
+		Some("response.completed" | "response.incomplete" | "response.failed") => {
+			return v.pointer("/response/usage").is_some_and(|u| !u.is_null());
+		},
+		_ => {},
+	}
+	if v.get("amazon-bedrock-invocationMetrics").is_some() {
+		return true;
+	}
+	if v.get("usage").is_some_and(|u| !u.is_null())
+		&& let Some(choices) = v.get("choices").and_then(Value::as_array)
+	{
+		return choices.is_empty()
+			|| choices
+				.iter()
+				.any(|c| c.get("finish_reason").is_some_and(|r| !r.is_null()));
+	}
+	v.get("usageMetadata").is_some()
+		&& v
+			.get("candidates")
+			.and_then(Value::as_array)
+			.is_some_and(|c| c.iter().any(|c| c.get("finishReason").is_some()))
+}
+
 pub fn amend_from_stream_response(log: &StreamingUsageGuard, f: &StreamResponse) {
+	observe_stream_output(log, &f.rest);
+	if is_final_stream_usage(&f.rest) {
+		log.usage_complete();
+	}
 	let input_tokens = f.set_if(
 		log,
 		lookups::USAGE_INPUT_TOKENS,

@@ -1623,6 +1623,7 @@ mod passthrough {
 			"last event wins; candidates + thoughts"
 		);
 		assert_eq!(info.response.total_tokens, Some(13));
+		assert!(!info.response.output_tokens_estimated);
 		assert_eq!(info.response.reasoning_tokens, Some(2));
 		assert_eq!(
 			info.response.provider_model.as_deref(),
@@ -1664,6 +1665,36 @@ mod passthrough {
 			info.response.completion, None,
 			"completion logging disabled"
 		);
+	}
+
+	#[tokio::test]
+	async fn passthrough_stream_estimates_output_cut_before_final_usage() {
+		let input = concat!(
+			"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"The quick brown fox\",\"thought\":true},{\"text\":\" jumps over the lazy dog\"}]}}],",
+			"\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":1,\"totalTokenCount\":8}}\n\n",
+		);
+		let captured = captured_info();
+		passthrough_stream(
+			agent_http::Body::from(input),
+			1024 * 1024,
+			StreamingUsageGuard::new(Box::new(Capture(captured.clone()))),
+			LogContentFields::default(),
+		)
+		.collect()
+		.await
+		.expect("collect stream");
+
+		let info = captured.lock().unwrap();
+		assert_eq!(info.response.input_tokens, Some(7));
+		assert_eq!(
+			info.response.output_tokens,
+			Some(crate::tokenizer::num_text_tokens(
+				"gemini-2.5-flash",
+				"The quick brown fox jumps over the lazy dog"
+			))
+		);
+		assert!(info.response.output_tokens > Some(1));
+		assert!(info.response.output_tokens_estimated);
 	}
 
 	fn body_from_frames(frames: &[&str]) -> agent_http::Body {

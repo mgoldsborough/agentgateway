@@ -14,7 +14,8 @@ data: {"error":{"message":"Stream ended before the reply finished","type":"serve
 
 {
   "input_tokens": 42,
-  "output_tokens": 0,
+  "output_tokens": 31,
+  "output_tokens_estimated": true,
   "total_tokens": 42,
   "provider_model": "gemini-2.5-flash",
   "response_id": "gemini-stream-thoughts",

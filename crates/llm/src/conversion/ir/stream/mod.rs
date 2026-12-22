@@ -267,11 +267,17 @@ impl<R: ReadEvents, W: WriteEvents> Translation<R, W> {
 	}
 
 	fn read(&mut self, frame: &[u8], telemetry: &mut Telemetry) {
+		let usage = self.state.usage;
 		let result = self.reader.read(
 			frame,
 			&mut self.state,
 			Self::emitter(telemetry, &mut self.writer, self.buffer_limit),
 		);
+		if self.state.usage.is_some()
+			&& (self.state.ending.is_some() || (result.is_err() && self.state.usage != usage))
+		{
+			telemetry.log.usage_complete();
+		}
 		match result {
 			Ok(Progress::More) => {},
 			Ok(Progress::Ended) => self.end(),
@@ -351,15 +357,25 @@ impl Telemetry {
 		match event {
 			Event::Start(start) => R::log_start(start, &self.log),
 			Event::Text(text) | Event::Refusal(text) => {
+				self.log.observe_output(text);
 				if let Some(completion) = &mut self.completion {
 					logged.append(completion, text);
 				}
 			},
+			Event::Reasoning(text) => self.log.observe_output(text),
+			Event::ToolDelta {
+				name, arguments, ..
+			} => {
+				if let Some(name) = name {
+					self.log.observe_tool_call(name);
+				}
+				if let Some(arguments) = arguments {
+					self.log.observe_output(arguments);
+				}
+			},
 			Event::TextDone
-			| Event::Reasoning(_)
 			| Event::Signature(_)
 			| Event::RedactedReasoning(_)
-			| Event::ToolDelta { .. }
 			| Event::ToolDone { .. } => {},
 		}
 	}

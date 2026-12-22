@@ -39,16 +39,29 @@ pub fn num_tokens<'a>(
 	}
 
 	let claude = claude_version(model);
-	let multiplier = match claude {
-		Some(version) if version >= (4, 7) => 1.6,
-		Some(_) => 1.3,
-		None => 1.0,
-	};
-	let mut tokens = (content as f64 * multiplier).round() as u64 + 4 * messages.len() as u64 + 3;
+	let mut tokens =
+		(content as f64 * multiplier(claude)).round() as u64 + 4 * messages.len() as u64 + 3;
 	if claude.is_some() && has_tools {
 		tokens += 600;
 	}
 	tokens
+}
+
+pub fn num_text_tokens(model: &str, text: &str) -> u64 {
+	let content = o200k_base().count_with_special_tokens(text);
+	(content as f64 * multiplier(claude_version(model))).round() as u64
+}
+
+pub fn num_output_tokens(model: &str, text: &str, tool_calls: u64) -> u64 {
+	num_text_tokens(model, text) + 4 * tool_calls
+}
+
+fn multiplier(claude: Option<(u32, u32)>) -> f64 {
+	match claude {
+		Some(version) if version >= (4, 7) => 1.6,
+		Some(_) => 1.3,
+		None => 1.0,
+	}
 }
 
 /// Counts a JSON value as it would be serialized; strings are counted without quotes, matching

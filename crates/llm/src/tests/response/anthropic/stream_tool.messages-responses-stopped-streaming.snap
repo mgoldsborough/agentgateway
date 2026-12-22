@@ -36,7 +36,8 @@ data: {"type":"response.failed","sequence_number":10,"response":{"created_at":12
 
 {
   "input_tokens": 15,
-  "output_tokens": 1,
+  "output_tokens": 14,
+  "output_tokens_estimated": true,
   "total_tokens": 16,
   "provider_model": "claude-haiku-4-5-20251001",
   "response_id": "msg_tool",

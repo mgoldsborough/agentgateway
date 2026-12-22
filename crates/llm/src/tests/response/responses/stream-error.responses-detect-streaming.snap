@@ -15,4 +15,7 @@ data: [DONE]
 
 
 
-{}
+{
+  "output_tokens": 5,
+  "output_tokens_estimated": true
+}

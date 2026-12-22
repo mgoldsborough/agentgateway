@@ -1070,6 +1070,18 @@ fn completion_and_tool_calls_share_log_space() {
 	assert!(calls.take_output_messages(&logged, None).is_none());
 }
 
+fn observe_delta(log: &StreamingUsageGuard, delta: &messages::ContentBlockDelta) {
+	match delta {
+		messages::ContentBlockDelta::TextDelta { text } => log.observe_output(text),
+		messages::ContentBlockDelta::ThinkingDelta { thinking } => log.observe_output(thinking),
+		messages::ContentBlockDelta::InputJsonDelta { partial_json } => {
+			log.observe_output(partial_json)
+		},
+		messages::ContentBlockDelta::SignatureDelta { .. }
+		| messages::ContentBlockDelta::CitationsDelta { .. } => {},
+	}
+}
+
 pub fn passthrough_stream(
 	b: Body,
 	buffer_limit: usize,
@@ -1122,11 +1134,15 @@ pub fn passthrough_stream(
 				}
 				| messages::ContentBlock::ServerToolUse {
 					id, name, input, ..
-				} => tool_calls.start(&mut logged, index, id.as_str(), name.as_str(), input),
+				} => {
+					log.observe_tool_call(name);
+					tool_calls.start(&mut logged, index, id.as_str(), name.as_str(), input)
+				},
 				_ => {},
 			},
 			messages::MessagesStreamEvent::ContentBlockDelta { index, delta } => {
 				log.update(|r| crate::conversion::record_token(&mut last_token_at, &mut r.response));
+				observe_delta(&log, &delta);
 				if let Some(c) = completion.as_mut()
 					&& let messages::ContentBlockDelta::TextDelta { text } = &delta
 				{
@@ -1138,6 +1154,7 @@ pub fn passthrough_stream(
 			},
 			messages::MessagesStreamEvent::MessageDelta { usage, delta } => {
 				usage_acc = usage.accumulate(usage_acc);
+				log.usage_complete();
 				let finish_reason = delta
 					.stop_reason
 					.as_ref()

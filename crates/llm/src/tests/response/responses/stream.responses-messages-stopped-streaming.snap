@@ -26,6 +26,8 @@ data: {"type":"error","error":{"type":"api_error","message":"Stream ended before
 
 
 {
+  "output_tokens": 10,
+  "output_tokens_estimated": true,
   "provider_model": "gpt-4.1-mini",
   "response_id": "",
   "completion": [

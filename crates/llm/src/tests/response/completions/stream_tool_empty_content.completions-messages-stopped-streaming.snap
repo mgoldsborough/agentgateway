@@ -17,6 +17,8 @@ data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta"
 
 
 {
+  "output_tokens": 15,
+  "output_tokens_estimated": true,
   "service_tier": "default",
   "provider_model": "claude-opus-4-8",
   "response_id": "chatcmpl-tool-empty-content",

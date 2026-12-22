@@ -16,6 +16,8 @@ data: [DONE]
 
 
 {
+  "output_tokens": 5,
+  "output_tokens_estimated": true,
   "provider_model": "gpt-5.6-luna",
   "response_id": "resp_terminal",
   "completion": [

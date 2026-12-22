@@ -86,8 +86,29 @@ pub fn passthrough_stream(
 			},
 			types::responses::typed::ResponseStreamEvent::ResponseOutputTextDelta(ref delta) => {
 				log.update(|r| crate::conversion::record_token(&mut last_token_at, &mut r.response));
+				log.observe_output(&delta.delta);
 				if let Some(c) = completion.as_mut() {
 					logged.append(c, &delta.delta);
+				}
+			},
+			types::responses::typed::ResponseStreamEvent::ResponseReasoningTextDelta(delta) => {
+				log.observe_output(&delta.delta);
+			},
+			types::responses::typed::ResponseStreamEvent::ResponseRefusalDelta(delta) => {
+				log.observe_output(&delta.delta);
+			},
+			types::responses::typed::ResponseStreamEvent::ResponseFunctionCallArgumentsDelta(delta) => {
+				log.observe_output(&delta.delta);
+			},
+			types::responses::typed::ResponseStreamEvent::ResponseOutputItemAdded(added) => {
+				match &added.item {
+					types::responses::typed::OutputItem::FunctionCall(call) => {
+						log.observe_tool_call(&call.name)
+					},
+					types::responses::typed::OutputItem::CustomToolCall(call) => {
+						log.observe_tool_call(&call.name)
+					},
+					_ => {},
 				}
 			},
 			types::responses::typed::ResponseStreamEvent::ResponseOutputItemDone(done) => {
@@ -100,39 +121,17 @@ pub fn passthrough_stream(
 			},
 			types::responses::typed::ResponseStreamEvent::ResponseIncomplete(e) => {
 				record_provider_response(&log, &e.response);
+				record_response_usage(&log, &e.response);
 			},
 			types::responses::typed::ResponseStreamEvent::ResponseFailed(e) => {
 				record_provider_response(&log, &e.response);
+				record_response_usage(&log, &e.response);
 			},
 			types::responses::typed::ResponseStreamEvent::ResponseCompleted(completed) => {
 				record_provider_response(&log, &completed.response);
+				record_response_usage(&log, &completed.response);
 				let finish_reason = types::serialize_str(&completed.response.status);
 				log.update(|r| {
-					r.response.provider_model = Some(strng::new(&completed.response.model));
-					r.response.service_tier = completed
-						.response
-						.service_tier
-						.as_ref()
-						.and_then(types::serialize_str);
-					if let Some(usage) = &completed.response.usage {
-						r.response.input_tokens = Some(u64::from(usage.input_tokens));
-						r.response.output_tokens = Some(u64::from(usage.output_tokens));
-						r.response.total_tokens = Some(u64::from(usage.total_tokens));
-						r.response.cached_input_tokens =
-							Some(u64::from(usage.input_tokens_details.cached_tokens));
-						r.response.cache_creation_input_tokens = usage
-							.input_tokens_details
-							.cache_write_tokens
-							.and_then(|tokens| u64::try_from(tokens).ok());
-						r.response.cache_creation_12h_input_tokens = usage
-							.input_tokens_details
-							.cache_write_tokens_details
-							.as_ref()
-							.and_then(|d| d.ttl_12h_tokens)
-							.and_then(|t| u64::try_from(t).ok());
-						r.response.reasoning_tokens =
-							Some(u64::from(usage.output_tokens_details.reasoning_tokens));
-					}
 					if let Some(c) = completion.take() {
 						r.response.completion = Some(vec![c]);
 					}
@@ -143,6 +142,33 @@ pub fn passthrough_stream(
 			_ => {},
 		}
 	})
+}
+
+fn record_response_usage(log: &StreamingUsageGuard, resp: &types::responses::typed::Response) {
+	if resp.usage.is_some() {
+		log.usage_complete();
+	}
+	log.update(|r| {
+		r.response.provider_model = Some(strng::new(&resp.model));
+		r.response.service_tier = resp.service_tier.as_ref().and_then(types::serialize_str);
+		if let Some(usage) = &resp.usage {
+			r.response.input_tokens = Some(u64::from(usage.input_tokens));
+			r.response.output_tokens = Some(u64::from(usage.output_tokens));
+			r.response.total_tokens = Some(u64::from(usage.total_tokens));
+			r.response.cached_input_tokens = Some(u64::from(usage.input_tokens_details.cached_tokens));
+			r.response.cache_creation_input_tokens = usage
+				.input_tokens_details
+				.cache_write_tokens
+				.and_then(|tokens| u64::try_from(tokens).ok());
+			r.response.cache_creation_12h_input_tokens = usage
+				.input_tokens_details
+				.cache_write_tokens_details
+				.as_ref()
+				.and_then(|d| d.ttl_12h_tokens)
+				.and_then(|t| u64::try_from(t).ok());
+			r.response.reasoning_tokens = Some(u64::from(usage.output_tokens_details.reasoning_tokens));
+		}
+	});
 }
 
 const LOGGED_CALL_BYTES: usize = std::mem::size_of::<(u32, OutputMessagePart)>();

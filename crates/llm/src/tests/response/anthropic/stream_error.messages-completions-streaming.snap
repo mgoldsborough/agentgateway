@@ -10,7 +10,8 @@ data: {"error":{"message":"Overloaded","type":"server_error","param":null,"code"
 
 {
   "input_tokens": 15,
-  "output_tokens": 1,
+  "output_tokens": 3,
+  "output_tokens_estimated": true,
   "total_tokens": 16,
   "provider_model": "claude-haiku-4-5-20251001",
   "response_id": "msg_stream_error",

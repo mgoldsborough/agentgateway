@@ -123,6 +123,23 @@ fn make_valid_bedrock_tool_name(original: &str, is_taken: impl Fn(&str) -> bool)
 	candidate
 }
 
+fn observe_delta(log: &crate::StreamingUsageGuard, delta: Option<&bedrock::ContentBlockDelta>) {
+	match delta {
+		Some(bedrock::ContentBlockDelta::Text(text)) => log.observe_output(text),
+		Some(bedrock::ContentBlockDelta::ReasoningContent(
+			bedrock::ReasoningContentBlockDelta::Text(text),
+		)) => log.observe_output(text),
+		Some(bedrock::ContentBlockDelta::ToolUse(tool_use)) => log.observe_output(&tool_use.input),
+		_ => {},
+	}
+}
+
+fn observe_start(log: &crate::StreamingUsageGuard, start: Option<&bedrock::ContentBlockStart>) {
+	if let Some(bedrock::ContentBlockStart::ToolUse(tool_use)) = start {
+		log.observe_tool_call(&tool_use.name);
+	}
+}
+
 fn restore_tool_name(map: Option<&BedrockToolNameMap>, name: &str) -> String {
 	map
 		.map(|m| m.restore(name))
@@ -656,6 +673,7 @@ pub mod from_completions {
 
 			match res {
 				bedrock::ConverseStreamOutput::ContentBlockStart(start) => {
+					super::observe_start(&log, start.start.as_ref());
 					// Track tool call starts for streaming
 					if let Some(bedrock::ContentBlockStart::ToolUse(tu)) = start.start {
 						let tool_index = next_tool_index;
@@ -698,6 +716,7 @@ pub mod from_completions {
 				bedrock::ConverseStreamOutput::ContentBlockDelta(d) => {
 					log.update(|r| crate::conversion::record_token(&mut last_token_at, &mut r.response));
 
+					super::observe_delta(&log, d.delta.as_ref());
 					let delta = d.delta.and_then(|delta| {
 						let mut dr = completions::StreamResponseDelta::default();
 						match delta {
@@ -812,6 +831,7 @@ pub mod from_completions {
 				},
 				bedrock::ConverseStreamOutput::Metadata(metadata) => {
 					if let Some(usage) = metadata.usage {
+						log.usage_complete();
 						log.update(|r| {
 							r.response.output_tokens = Some(usage.output_tokens as u64);
 							r.response.input_tokens = Some(usage.input_tokens as u64);
@@ -1043,6 +1063,7 @@ pub mod from_messages {
 					vec![(event_name, serde_json::to_value(event_data).unwrap())]
 				},
 				bedrock::ConverseStreamOutput::ContentBlockStart(start) => {
+					super::observe_start(&log, start.start.as_ref());
 					if matches!(
 						start.start,
 						Some(bedrock::ContentBlockStart::ReasoningContent)
@@ -1080,6 +1101,7 @@ pub mod from_messages {
 					vec![(event_name, serde_json::to_value(event_data).unwrap())]
 				},
 				bedrock::ConverseStreamOutput::ContentBlockDelta(delta) => {
+					super::observe_delta(&log, delta.delta.as_ref());
 					let mut out = Vec::new();
 
 					// Synthesize ContentStart for first text/thinking delta on this index
@@ -1228,6 +1250,7 @@ pub mod from_messages {
 				},
 				bedrock::ConverseStreamOutput::Metadata(meta) => {
 					if let Some(usage) = meta.usage {
+						log.usage_complete();
 						log.update(|r| {
 							r.response.output_tokens = Some(usage.output_tokens as u64);
 							r.response.input_tokens = Some(usage.input_tokens as u64);
@@ -1606,6 +1629,7 @@ pub mod from_responses {
 					..
 				})) = &event
 				{
+					log.usage_complete();
 					log.update(|r| record_usage(&mut r.response, usage));
 				}
 				return Vec::new();
@@ -1639,6 +1663,7 @@ pub mod from_responses {
 					events
 				},
 				bedrock::ConverseStreamOutput::ContentBlockStart(start) => {
+					super::observe_start(&log, start.start.as_ref());
 					match start.start {
 						Some(bedrock::ContentBlockStart::ToolUse(tu)) => {
 							let tool_call_item_id = format!("call_{:016x}", rand::rng().random::<u64>());
@@ -1687,6 +1712,7 @@ pub mod from_responses {
 					}
 				},
 				bedrock::ConverseStreamOutput::ContentBlockDelta(delta) => {
+					super::observe_delta(&log, delta.delta.as_ref());
 					let mut out: Vec<(&'static str, ResponseStreamEvent)> = Vec::new();
 
 					log.update(|r| crate::conversion::record_token(&mut last_token_at, &mut r.response));
@@ -1958,6 +1984,7 @@ pub mod from_responses {
 				},
 				bedrock::ConverseStreamOutput::Metadata(meta) => {
 					if let Some(usage) = meta.usage {
+						log.usage_complete();
 						log.update(|r| record_usage(&mut r.response, &usage));
 						pending_usage = Some(usage);
 					}

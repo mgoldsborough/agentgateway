@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -476,6 +477,8 @@ pub struct LLMResponse {
 	pub count_tokens: Option<u64>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub output_tokens: Option<u64>,
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	pub output_tokens_estimated: bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub output_image_tokens: Option<u64>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -763,15 +766,80 @@ pub trait StreamingUsageReporter: Send {
 
 pub struct StreamingUsageGuard {
 	reporter: Box<dyn StreamingUsageReporter>,
+	output: RefCell<Option<StreamedOutput>>,
+}
+
+#[derive(Default)]
+struct StreamedOutput {
+	text: String,
+	tool_calls: u64,
+	usage_reported: bool,
 }
 
 impl StreamingUsageGuard {
 	pub fn new(reporter: Box<dyn StreamingUsageReporter>) -> Self {
-		Self { reporter }
+		Self {
+			reporter,
+			output: RefCell::new(Some(StreamedOutput::default())),
+		}
 	}
 
 	pub fn update(&self, mut f: impl FnMut(&mut LLMInfo)) {
 		self.reporter.update(&mut f);
+	}
+
+	pub fn observe_output(&self, text: &str) {
+		if let Some(output) = self.output.borrow_mut().as_mut()
+			&& !output.usage_reported
+		{
+			output.text.push_str(text);
+		}
+	}
+
+	pub fn observe_tool_call(&self, name: &str) {
+		if let Some(output) = self.output.borrow_mut().as_mut()
+			&& !output.usage_reported
+		{
+			output.text.push_str(name);
+			output.tool_calls += 1;
+		}
+	}
+
+	pub fn usage_complete(&self) {
+		if let Some(output) = self.output.borrow_mut().as_mut() {
+			output.usage_reported = true;
+		}
+	}
+}
+
+impl Drop for StreamingUsageGuard {
+	fn drop(&mut self) {
+		let Some(output) = self
+			.output
+			.get_mut()
+			.take()
+			.filter(|o| !o.text.is_empty() || o.tool_calls > 0)
+		else {
+			return;
+		};
+		self.update(|r| {
+			let counts = [
+				r.response.input_tokens,
+				r.response.output_tokens,
+				r.response.total_tokens,
+			];
+			if output.usage_reported && counts.iter().any(|c| c.is_some_and(|c| c > 0)) {
+				return;
+			}
+			let model = r
+				.response
+				.provider_model
+				.as_deref()
+				.unwrap_or(r.request.request_model.as_str());
+			let estimate = tokenizer::num_output_tokens(model, &output.text, output.tool_calls);
+			r.response.output_tokens = Some(r.response.output_tokens.unwrap_or(0).max(estimate));
+			r.response.output_tokens_estimated = true;
+		});
 	}
 }
 

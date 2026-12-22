@@ -96,6 +96,24 @@ fn record_provider_chunk(
 	if let Some(id) = &chunk.response_id {
 		log.update(|r| r.response.response_id = Some(strng::new(id)));
 	}
+	for part in chunk
+		.candidates
+		.iter()
+		.filter_map(|c| c.content.as_ref())
+		.flat_map(|c| &c.parts)
+	{
+		match part {
+			generate_content::Part::Text(t) => log.observe_output(&t.text),
+			generate_content::Part::FunctionCall(f) => {
+				log.observe_tool_call(&f.function_call.name);
+				log.observe_output(&f.function_call.args.to_string());
+			},
+			_ => {},
+		}
+	}
+	if chunk.usage_metadata.is_some() && chunk.candidates.iter().any(|c| c.finish_reason.is_some()) {
+		log.usage_complete();
+	}
 	for (i, candidate) in chunk.candidates.iter().enumerate() {
 		if let Some(reason) = &candidate.finish_reason {
 			let index = candidate.index.map_or(i, |index| index as usize);
