@@ -2203,6 +2203,13 @@ impl Drop for DropOnLog {
 						.and_then(|l| l.output_tokens)
 						.map(Into::into),
 				),
+				(
+					"agw.ai.usage.output_tokens_estimated",
+					llm_response
+						.as_ref()
+						.is_some_and(|l| l.output_tokens_estimated)
+						.then_some(true.into()),
+				),
 				// Not part of official semconv
 				(
 					"gen_ai.usage.reasoning_tokens",
@@ -4070,6 +4077,55 @@ mod tests {
 	}
 
 	#[test]
+	fn llm_span_marks_estimated_output_tokens() {
+		let request = llm::LLMRequest {
+			request_model: strng::literal!("gpt-5"),
+			provider: strng::literal!("openai"),
+			..Default::default()
+		};
+		let response = llm::LLMResponse {
+			output_tokens: Some(20),
+			output_tokens_estimated: true,
+			..Default::default()
+		};
+
+		let (tracer, exporter) = test_tracer();
+		let mut log = test_request_log();
+		log.tracer = Some(tracer.clone());
+		let mut outgoing = trc::TraceParent::new();
+		outgoing.flags = 1;
+		log.outgoing_span = Some(outgoing);
+		log.llm_request = Some(request.clone());
+		log
+			.llm_response
+			.store(Some(llm::LLMInfo::new(request, response)));
+
+		drop(DropOnLog::from(log));
+		let _ = tracer.provider.force_flush();
+
+		let spans = exporter.finished_spans();
+		let span = spans
+			.iter()
+			.find(|span| span.name.as_ref() == "unknown")
+			.expect("request span should be exported");
+		let value = |key: &str| {
+			span
+				.attributes
+				.iter()
+				.find(|attr| attr.key.as_str() == key)
+				.map(|attr| &attr.value)
+		};
+		assert_eq!(
+			value("gen_ai.usage.output_tokens"),
+			Some(&opentelemetry::Value::I64(20))
+		);
+		assert_eq!(
+			value("agw.ai.usage.output_tokens_estimated").map(|v| v.as_str()),
+			Some("true".into())
+		);
+	}
+
+	#[test]
 	fn llm_span_uses_cache_inclusive_input_tokens() {
 		let request = llm::LLMRequest {
 			input_format: InputFormat::Messages,
@@ -4146,6 +4202,7 @@ mod tests {
 			value("gen_ai.usage.output_audio_tokens"),
 			Some(&opentelemetry::Value::I64(4))
 		);
+		assert_eq!(value("agw.ai.usage.output_tokens_estimated"), None);
 		assert_eq!(
 			value("gen_ai.response.id"),
 			Some(&opentelemetry::Value::String("msg_123".into()))

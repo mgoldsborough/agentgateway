@@ -1666,6 +1666,9 @@ pub struct LLMContext {
 	#[dynamic(rename = "outputTokens")]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub output_tokens: Option<u64>,
+	#[serde(skip)]
+	#[dynamic(skip)]
+	pub output_tokens_estimated: bool,
 	/// The number of image tokens in the output/completion.
 	#[dynamic(rename = "outputImageTokens")]
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -1761,6 +1764,7 @@ impl LLMContext {
 		let mut base = LLMContext {
 			provider_input_tokens: resp.input_tokens,
 			output_tokens: resp.output_tokens,
+			output_tokens_estimated: resp.output_tokens_estimated,
 			output_image_tokens: resp.output_image_tokens,
 			output_text_tokens: resp.output_text_tokens,
 			output_audio_tokens: resp.output_audio_tokens,
@@ -1885,6 +1889,7 @@ impl From<llm::LLMRequest> for LLMContext {
 			response_id: None,
 			finish_reasons: None,
 			output_tokens: None,
+			output_tokens_estimated: false,
 			output_image_tokens: None,
 			output_text_tokens: None,
 			output_audio_tokens: None,
@@ -2646,6 +2651,7 @@ pub fn full_example_executor() -> ExecutorSerde {
 			cached_input_tokens: Some(20),
 			cache_creation_input_tokens: Some(10),
 			output_tokens: Some(50),
+			output_tokens_estimated: false,
 			output_image_tokens: Some(30),
 			output_text_tokens: Some(20),
 			output_audio_tokens: Some(3),

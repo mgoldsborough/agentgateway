@@ -131,6 +131,7 @@ fn build_test_request() -> crate::http::Request {
 		input_audio_tokens: None,
 		audio_seconds: None,
 		output_tokens: Some(50),
+		output_tokens_estimated: false,
 		output_image_tokens: None,
 		output_text_tokens: None,
 		output_audio_tokens: None,

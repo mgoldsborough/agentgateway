@@ -223,6 +223,7 @@ fn llm_response() -> llm::LLMResponse {
 		input_tokens: Some(10),
 		input_audio_tokens: Some(1),
 		output_tokens: Some(10),
+		output_tokens_estimated: true,
 		output_image_tokens: Some(1),
 		output_audio_tokens: Some(1),
 		audio_seconds: Some(1.0),
